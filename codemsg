@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Secure Message Share</title>
+  <style>
+    body {font-family: Arial, sans-serif; margin: 0; background:#f7fafc; color:#0f172a;}
+    .wrap {max-width: 900px; margin: 32px auto; padding: 20px; background: white;
+           border-radius: 12px; box-shadow: 0 6px 18px rgba(2,6,23,0.08);}
+    textarea, input[type=password] {
+      width: 100%; padding: 10px; border: 1px solid #e2e8f0; border-radius: 8px;
+      font-size: 14px; resize: vertical;
+    }
+    button {background:#0ea5a1; color:white; padding:10px 14px; border-radius:8px; border:0; cursor:pointer;}
+    button:hover {background:#0d9488;}
+    pre {white-space: pre-wrap; word-break: break-word; background:#f1f5f9;
+         padding:10px; border-radius:8px; border:1px dashed #e2e8f0;}
+    .muted {color:#64748b; font-size: 13px;}
+    h1, h3 {color:#0f172a;}
+    .row {display:flex; gap:12px; margin-top: 8px;}
+    .col {flex:1}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>🔒 Secure Message Share</h1>
+    <p class="muted">
+      Write a secret message, protect it with a password, and share the encoded text.
+      Only someone with the correct password can decode it.
+    </p>
+
+    <h3>Step 1 — Create a secure message</h3>
+    <textarea id="plaintext" placeholder="Type your secret message here..."></textarea>
+    <div class="row">
+      <div class="col"><input id="password" type="password" placeholder="Password / code" /></div>
+      <button id="generate">Generate</button>
+    </div>
+    <p class="muted">⚠️ If you forget the password, the message cannot be recovered.</p>
+    <h4>Encoded text (copy & share)</h4>
+    <pre id="output">(nothing yet)</pre>
+    <button id="copy">Copy encoded text</button>
+
+    <hr style="margin:20px 0" />
+
+    <h3>Step 2 — Decode a message</h3>
+    <textarea id="encodedInput" placeholder="Paste encoded text here..."></textarea>
+    <div class="row">
+      <div class="col"><input id="readPassword" type="password" placeholder="Password / code" /></div>
+      <button id="read">Read message</button>
+    </div>
+    <h4>Decoded message</h4>
+    <pre id="decoded">(nothing yet)</pre>
+  </div>
+
+  <script>
+    // Helper functions for ArrayBuffer <-> base64
+    function ab2b64(buf) {
+      const bytes = new Uint8Array(buf);
+      let binary = '';
+      for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+      return btoa(binary);
+    }
+    function b642ab(b64) {
+      const binary = atob(b64);
+      const len = binary.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) bytes[i] = binary.charCodeAt(i);
+      return bytes.buffer;
+    }
+
+    async function deriveKey(password, salt, iterations = 200000) {
+      const enc = new TextEncoder();
+      const keyMaterial = await crypto.subtle.importKey(
+        "raw", enc.encode(password), { name: "PBKDF2" }, false, ["deriveKey"]
+      );
+      return crypto.subtle.deriveKey(
+        { name: "PBKDF2", salt, iterations, hash: "SHA-256" },
+        keyMaterial, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]
+      );
+    }
+
+    async function encrypt(plaintext, password) {
+      const enc = new TextEncoder();
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const key = await deriveKey(password, salt);
+      const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(plaintext));
+      return ["v1", ab2b64(salt), ab2b64(iv), ab2b64(ct)].join(".");
+    }
+
+    async function decrypt(packaged, password) {
+      const parts = packaged.split(".");
+      if (parts.length !== 4) throw new Error("Invalid format");
+      const [, saltB64, ivB64, ctB64] = parts;
+      const salt = new Uint8Array(b642ab(saltB64));
+      const iv = new Uint8Array(b642ab(ivB64));
+      const ct = b642ab(ctB64);
+      const key = await deriveKey(password, salt);
+      const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
+      return new TextDecoder().decode(plainBuf);
+    }
+
+    // Event handlers
+    document.getElementById("generate").addEventListener("click", async () => {
+      const msg = document.getElementById("plaintext").value.trim();
+      const pwd = document.getElementById("password").value;
+      const out = document.getElementById("output");
+      if (!msg || !pwd) return out.textContent = "⚠️ Please enter message and password.";
+      out.textContent = "Encrypting...";
+      try {
+        const encoded = await encrypt(msg, pwd);
+        out.textContent = encoded;
+      } catch (e) {
+        out.textContent = "Error: " + e.message;
+      }
+    });
+
+    document.getElementById("read").addEventListener("click", async () => {
+      const blob = document.getElementById("encodedInput").value.trim();
+      const pwd = document.getElementById("readPassword").value;
+      const dec = document.getElementById("decoded");
+      if (!blob || !pwd) return dec.textContent = "⚠️ Enter both encoded text and password.";
+      dec.textContent = "Decrypting...";
+      try {
+        const plain = await decrypt(blob, pwd);
+        dec.textContent = plain;
+      } catch (e) {
+        dec.textContent = "❌ Wrong password or corrupted message.";
+      }
+    });
+
+    document.getElementById("copy").addEventListener("click", () => {
+      const txt = document.getElementById("output").textContent;
+      if (!txt || txt.startsWith("(")) return;
+      navigator.clipboard.writeText(txt).then(() => alert("Copied!"));
+    });
+  </script>
+</body>
+</html>
